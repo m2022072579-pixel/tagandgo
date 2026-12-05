@@ -105,3 +105,41 @@ export function campaignContribution(campaign) {
   const fee = campaign.feeMode === "rate" ? Math.floor((campaign.price - campaign.discountAmount) * campaign.fee / 10000) : campaign.fee;
   return campaign.price - (campaign.type === "sponsor" ? 0 : campaign.discountAmount) - campaign.variableCost - fee;
 }
+
+// 점주 플랜 비교 기준. 앱의 Tag&Go Pro 시연 가격과 같은 값이며 실제 청구와는 무관하다.
+export const retentionPlan = { name: "Tag&Go Pro", monthlyFee: 19900 };
+
+export function retentionMonthKey(time) {
+  return retentionDateKey(time).slice(0, 7);
+}
+
+// 이번 달(한국 시간) 다시 방문 혜택으로 확인된 사용 기록만 집계한다.
+// 직원이 확인한 결제 금액과 대상 메뉴 정가·변동비로 계산한 추정치이며 추가 매출·순이익을 단정하지 않는다.
+export function retentionRoi(state, shopId, now = Date.now()) {
+  const month = retentionMonthKey(now);
+  const campaigns = new Map(retentionValues(state.campaigns)
+    .filter(campaign => campaign?.shop === shopId).map(campaign => [campaign.id, campaign]));
+  const uses = retentionValues(state.campaignRedemptions).filter(use => use && use.shop === shopId && use.member &&
+    retentionMonthKey(use.time) === month && campaigns.get(use.campaign)?.type === "return");
+  let purchase = 0, discount = 0, revenue = 0, fee = 0, variableCost = 0, variableKnown = true;
+  for (const use of uses) {
+    const campaign = campaigns.get(use.campaign);
+    const net = Number.isFinite(use.netAmount) ? use.netAmount : Math.max(0, (campaign.price ?? 0) - (use.discountAmount ?? 0));
+    const paid = Number.isFinite(use.purchaseAmount) ? use.purchaseAmount : net + (use.discountAmount ?? 0);
+    purchase += Math.max(0, paid);
+    discount += use.discountAmount ?? 0;
+    fee += use.feeAmount ?? 0;
+    revenue += net;
+    // 혜택별 변동비가 하나라도 비어 있으면 공헌이익을 지어내지 않고 매출만 보여 준다.
+    if (Number.isInteger(campaign.variableCost)) variableCost += campaign.variableCost;
+    else variableKnown = false;
+  }
+  const contribution = uses.length && variableKnown ? revenue - variableCost - fee : null;
+  return {
+    month, customers: new Set(uses.map(use => use.member)).size, uses: uses.length,
+    purchase, discount, fee, revenue,
+    variableCost: variableKnown ? variableCost : null,
+    contribution, monthlyFee: retentionPlan.monthlyFee,
+    multiple: contribution === null ? null : Math.round(contribution / retentionPlan.monthlyFee * 10) / 10,
+  };
+}

@@ -1,6 +1,7 @@
-import { shops, setShopCatalog, resetShopCatalog, memberAction, posAction, newReference, demoState, seedDemoHistory, seedDemoRetention } from "./core.mjs";
+import { shops, setShopCatalog, resetShopCatalog, memberAction, posAction, newReference, demoState, seedDemoHistory, seedDemoRetention, seedDemoRoi, orderCancelReasons, resolveAppEntry } from "./core.mjs";
 import { shell, cafeResults, dialogContent, usableCoupons, orderLabels, icon, matchingShops, html } from "./views.mjs";
 import { seedDemoCampaigns } from "./campaigns.mjs";
+import { autoDealFeed } from "./merchant-tools.mjs";
 import { quoteRepeatOrder, quoteSavedMenu } from "./customer.mjs";
 import { quotePickupOrder } from "./checkout.mjs";
 
@@ -14,9 +15,10 @@ const root = document.querySelector("#app");
 const notices = document.querySelector("#notice");
 const dialog = document.querySelector("#sheet");
 const native = window.TagGoAndroid;
-const launch = new URLSearchParams(location.search);
 const appRole = document.querySelector('meta[name="taggo-app-role"]')?.content ?? "";
-const desktopPos = appRole === "pos" || location.pathname === "/pos" || location.pathname.startsWith("/pos/") || launch.get("pos") === "1";
+// 역할 표시와 주소로 첫 화면을 정합니다. 손님용 앱(role=customer)은 주소나 쿼리로도
+// 점주 POS를 열지 않고, 마이 탭의 점주 POS 안내도 웹 체험판(role 없음)에서만 보입니다.
+const { desktopPos, posEntry } = resolveAppEntry({ role: appRole, pathname: location.pathname, search: location.search });
 const storage = {
   read(key, fallback) {
     try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
@@ -30,11 +32,12 @@ const demo = storage.read("taggo-demo-v1", null) ?? demoState();
 seedDemoCampaigns(demo.state, shops);
 seedDemoHistory(demo.state, demo.secret);
 seedDemoRetention(demo.state);
+seedDemoRoi(demo.state);
 storage.write("taggo-demo-v1", demo);
 const initialServer = native ? storage.read("taggo-server-v1", "") : location.origin;
 const state = {
   native, server: initialServer, memberToken: storage.read("taggo-member-v1:" + initialServer, ""),
-  page: desktopPos ? "pos" : "home", profile: initialServer ? null : memberAction(demo.state, demo.secret, "profile", {}),
+  page: desktopPos ? "pos" : "home", posEntry, profile: initialServer ? null : memberAction(demo.state, demo.secret, "profile", {}),
   catalog: initialServer ? {} : demo.state.soldOut, staff: null, overview: {}, selectedTag: "", found: null,
   posNote: "", receipt: null, issued: null, pass: null, dialog: null, recoveryKey: "",
   query: "", cafeFilter: "all", mapMode: false, couponTab: "active", historyFilter: "",
@@ -45,9 +48,12 @@ const state = {
   cafesView: "shops", benefitEligible: true, benefitFavorites: false, walletShop: "", walletKind: "all",
   orderNotes: {}, repeatQuote: null,
   featuredDeal: "",
-  features: initialServer ? [] : ["pickup-coupons-v1", "saved-menus-v1", "retention-v1"], orderQuote: null, orderCoupons: {}, savedMenuSource: null,
+  features: initialServer ? [] : ["pickup-coupons-v1", "saved-menus-v1", "retention-v1", "prepaid-passes-v1", "auto-deals-v1", "lapsed-radar-v1", "closing-report-v1", "golden-care-v1", "cross-club-v1"], orderQuote: null, orderCoupons: {}, savedMenuSource: null,
   retentionSegment: "second",
   soundEnabled: storage.read("taggo-pos-sound", true),
+  registering: false, posTab: "counter",
+  autoDeals: initialServer ? [] : autoDealFeed(demo.state, shops),
+  prepaidIssueRef: "", prepaidUseRef: "",
 };
 let busy = false;
 let polling = false;
@@ -129,17 +135,24 @@ function stampFeedback(qty) {
 }
 
 function updateProfile(profile) {
+  const previousProfile = state.profile;
   const nextStamp = stampKey(profile);
-  const sameMember = state.profile?.code === profile?.code;
+  const sameMember = previousProfile?.code === profile?.code;
   const received = sameMember && nextStamp && nextStamp !== lastStamp;
   const couponUsed = sameMember && profile?.coupons.some(coupon => coupon.used &&
-    !state.profile?.coupons.some(previous => previous.id === coupon.id && previous.used));
+    !previousProfile?.coupons.some(previous => previous.id === coupon.id && previous.used));
+  // 기준 스탬프를 채워 새로 발급된 무료 음료 쿠폰은 화면에서 바로 축하하고 픽업으로 이어 준다.
+  const earnedRewards = sameMember ? (profile?.coupons ?? []).filter(coupon => coupon.kind === "reward" && coupon.issuedAt &&
+    !previousProfile?.coupons.some(previous => previous.id === coupon.id)) : [];
   state.profile = profile;
   lastStamp = nextStamp;
   if (state.dialog?.kind === "pass" && (received || couponUsed)) closeDialog();
   if (couponUsed && state.page !== "pos") notice("쿠폰을 사용했어요.");
   if (received && state.page !== "pos") {
     stampFeedback(profile.activity.find(entry => entry.type === "stamp").qty);
+  }
+  if (earnedRewards.length && state.page !== "pos" && !state.dialog) {
+    openDialog("reward-earned", earnedRewards[earnedRewards.length - 1].id);
   }
 }
 
@@ -237,9 +250,10 @@ async function refresh() {
     else resetShopCatalog();
     state.catalog = result.soldOut;
     state.campaigns = result.campaigns ?? [];
+    state.autoDeals = result.autoDeals ?? [];
     state.features = result.features ?? [];
   }));
-  else { state.catalog = demo.state.soldOut; state.features = ["pickup-coupons-v1", "saved-menus-v1", "retention-v1"]; }
+  else { state.catalog = demo.state.soldOut; state.autoDeals = autoDealFeed(demo.state, shops); state.features = ["pickup-coupons-v1", "saved-menus-v1", "retention-v1", "prepaid-passes-v1", "auto-deals-v1", "lapsed-radar-v1", "closing-report-v1", "golden-care-v1", "cross-club-v1"]; }
   if (state.page === "pos" && state.staff) {
     work.push(posRequest("overview").then(result => {
       state.overview = result;
@@ -436,14 +450,11 @@ function render() {
   const serverDetailsOpen = state.page === "account" && root.querySelector("details.settings")?.open;
   const retentionDetailsOpen = state.page === "pos" && root.querySelector(".retention-details")?.open;
   root.innerHTML = shell(state);
-  if (!desktopPos) {
-    root.querySelectorAll('[data-action="navigate"][data-page="pos"]').forEach(el => el.remove());
-  } else {
-    root.querySelectorAll('nav.nav [data-action="navigate"]:not([data-page="pos"])').forEach(el => el.remove());
-  }
   if (serverDetailsOpen && state.page === "account") root.querySelector("details.settings").open = true;
   if (retentionDetailsOpen && state.page === "pos") root.querySelector(".retention-details").open = true;
   if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+  const waitingOrders = state.page === "pos" && state.staff ? (state.overview.orders ?? []).filter(order => order.status === "submitted").length : 0;
+  document.title = waitingOrders ? "(" + waitingOrders + ") Tag&Go POS" : "Tag&Go · 동네 카페 멤버십";
   renderCafeMap();
   renderDialog();
   if (stampFocusRequested) {
@@ -483,8 +494,9 @@ async function run(task) {
 
 async function navigate(page) {
   if (desktopPos && page !== "pos") page = "pos";
+  // 손님용 앱이나 웹 손님 화면에서는 POS 페이지로 직접 전환할 수 없습니다.
   if (!desktopPos && page === "pos") {
-    notice("점주용 POS는 전용 주소(/pos)에서 접속해 주세요.");
+    notice("점주용 POS는 점주용 앱이나 /pos 주소에서 열 수 있어요.");
     return;
   }
   state.page = page;
@@ -504,6 +516,8 @@ async function scan(value) {
     state.found = await posRequest("identify", { tag: normalized });
     state.selectedTag = normalized;
     state.receipt = { reference: newReference(), qty: null };
+    state.prepaidIssueRef = newReference();
+    state.prepaidUseRef = newReference();
     stampFocusRequested = true;
     if (state.found.selectedCoupon) selectCouponForRedemption(state.found.selectedCoupon);
   } catch (error) {
@@ -552,6 +566,18 @@ document.addEventListener("submit", event => {
         setMember(await api("/api/join", data));
         notice("스탬프북을 만들었어요.");
         break;
+      case "register-tag":
+        updateProfile(await memberRequest("registerTag", { tag: data.tag }));
+        state.registering = false;
+        notice("키링을 내 계정에 등록했어요.");
+        break;
+      case "reject-order": {
+        await posRequest("orderStatus", { id: state.dialog.id, status: "cancelled", reason: data.reason, reasonNote: data.reasonNote ?? "" });
+        closeDialog();
+        notice("픽업 주문을 거절했어요. 사유: " + (orderCancelReasons[data.reason] ?? "매장 사정"));
+        await afterCounterAction();
+        break;
+      }
       case "retention-trial":
         await posRequest("retentionTrial", { accepted: data.accepted === "on" });
         closeDialog();
@@ -859,8 +885,46 @@ document.addEventListener("click", event => {
       case "lock":
         state.profile = await memberRequest("lock", { locked: !state.profile.locked });
         closeDialog();
-        notice(state.profile.locked ? "키링을 잠갔어요." : "키링 잠금을 해제했어요.");
+        notice(state.profile.locked ? "키링을 잠갔어요. 적립과 쿠폰은 계정에 그대로 있어요." : "키링 잠금을 해제했어요.");
         break;
+      case "nfc-register": {
+        if (!native) throw new Error("휴대폰 NFC는 Tag&Go 앱에서 쓸 수 있어요. 아래 키링 ID 직접 입력으로도 등록할 수 있어요.");
+        const message = native.startScan();
+        state.registering = message.startsWith("15초");
+        notice(message);
+        break;
+      }
+      case "cancel-register":
+        state.registering = false;
+        notice("키링 등록을 취소했어요.");
+        break;
+      case "demo-tag": {
+        const tag = "TAG" + Math.random().toString(16).slice(2, 10).toUpperCase().padEnd(8, "0");
+        updateProfile(await memberRequest("registerTag", { tag }));
+        notice("체험용 키링 " + tag + "을 등록했어요.");
+        break;
+      }
+      case "reward-pickup": {
+        const coupon = state.profile?.coupons.find(entry => entry.id === id);
+        if (!coupon) throw new Error("쿠폰을 다시 확인해 주세요.");
+        const cafe = shops.find(entry => entry.id === coupon.shop);
+        if (!cafe) throw new Error("매장 정보를 확인해 주세요.");
+        if (state.catalog[cafe.id]?.[coupon.item ?? 0]) throw new Error(cafe.menu[coupon.item ?? 0][0] + " 메뉴가 품절됐어요. 매장에 문의해 주세요.");
+        closeDialog();
+        state.shop = cafe.id;
+        state.orderReference = "";
+        state.cart[cafe.id] = { ...(state.cart[cafe.id] ?? {}), [coupon.item ?? 0]: 1 };
+        delete state.orderCoupons[cafe.id];
+        await navigate("shop");
+        await prepareOrderQuote();
+        state.dialog = { kind: "order", id: "" };
+        notice("무료 음료를 담고 쿠폰을 미리 적용했어요. 픽업 요청만 남았어요.");
+        break;
+      }
+      case "focus-orders": {
+        root.querySelector("#pos-orders")?.scrollIntoView({ block: "start", behavior: "smooth" });
+        break;
+      }
       case "recover-key": {
         const result = await memberRequest("recovery");
         state.profile = result.profile;
@@ -884,6 +948,114 @@ document.addEventListener("click", event => {
       case "logout": state.staff = null; knownOrderIds = null; clearScan(); break;
       case "clear-scan": clearScan(); break;
       case "sample": await scan("TAG2026"); break;
+      case "pos-demo": {
+        // 웹 체험판에서만: 서버 없이 내장 시연 데이터로 점주 POS를 바로 열어 본다.
+        if (!state.posEntry) throw new Error("체험 모드 점주 화면은 웹 체험판에서만 열 수 있어요.");
+        resetShopCatalog();
+        state.server = "";
+        state.memberToken = "";
+        state.catalog = demo.state.soldOut;
+        state.autoDeals = autoDealFeed(demo.state, shops);
+        state.staff = { shop: shops[0].id };
+        state.posTab = "counter";
+        state.overview = await posRequest("overview");
+        state.managedCampaigns = state.overview.campaigns ?? [];
+        knownOrderIds = new Set((state.overview.orders ?? []).map(order => order.id));
+        notice("체험 모드 점주 화면을 열었어요. 시연 고객으로 바로 눌러볼 수 있어요.");
+        break;
+      }
+      case "plan-set": {
+        const result = await posRequest("planSet", { tier: value });
+        await refresh();
+        notice(result.tier === "pro" ? "Tag&Go Pro로 전환했어요. 재방문 매출 기능이 모두 열렸어요." : "Free 플랜으로 전환했어요. 기본 적립·쿠폰 사용·픽업 주문 확인은 그대로 쓸 수 있어요.");
+        break;
+      }
+      case "plan-trial": {
+        await posRequest("planSet", { tier: "pro", source: "trial" });
+        closeDialog();
+        await refresh();
+        notice("Tag&Go Pro 14일 무료 체험을 시작했어요. 재방문 매출 기능이 모두 열렸어요.");
+        break;
+      }
+      case "pos-tab": state.posTab = value; break;
+      case "prepaid-issue": {
+        const result = await posRequest("prepaidIssue", { tag: state.selectedTag, reference: state.prepaidIssueRef });
+        state.prepaidIssueRef = newReference();
+        state.posNote = "10잔 회수권을 발급했어요. 남은 " + result.remaining + "잔";
+        await afterCounterAction();
+        break;
+      }
+      case "prepaid-use": {
+        const result = await posRequest("prepaidUse", { tag: state.selectedTag, qty: 1, reference: state.prepaidUseRef });
+        state.prepaidUseRef = newReference();
+        state.posNote = "회수권 1잔을 차감했어요. 남은 " + result.remaining + "잔";
+        await afterCounterAction();
+        break;
+      }
+      case "auto-deal-toggle":
+        await posRequest("autoDealSet", { rule: value, enabled: change === "true" });
+        await refresh();
+        notice("자동 타임딜 스위치를 " + (change === "true" ? "켰어요." : "껐어요."));
+        break;
+      case "auto-deal-reward":
+        await posRequest("autoDealSet", { rule: value, reward: item });
+        await refresh();
+        notice("타임딜 혜택을 바꿨어요.");
+        break;
+      case "auto-deal-preview":
+        await posRequest("autoDealPreview", { rule: value });
+        await refresh();
+        notice(value ? "30분 동안 손님 홈에 타임딜 배너를 미리 보여요." : "타임딜 미리보기를 껐어요.");
+        break;
+      case "rain-day":
+        await posRequest("autoDealRainDay", { rainy: change === "true" });
+        await refresh();
+        notice(change === "true" ? "오늘 비 오는 날 타임딜이 켜져요." : "오늘 비 오는 날 설정을 껐어요.");
+        break;
+      case "claim-auto-deal":
+        if (!state.profile) { await navigate("home"); break; }
+        updateProfile(await memberRequest("claimAutoDeal", { shop: id, rule: value }));
+        notice("타임딜 쿠폰을 받았어요. 오늘 매장에서 사용하세요.");
+        break;
+      case "claim-golden": {
+        if (!state.profile) { await navigate("home"); break; }
+        updateProfile(await memberRequest("claimGolden", { shop: id }));
+        notice("골든타임 쿠폰을 받았어요. 두 번째 방문 때 매장에서 사용하세요.");
+        break;
+      }
+      case "claim-cross": {
+        if (!state.profile) { await navigate("home"); break; }
+        updateProfile(await memberRequest("claimCross", { shop: id }));
+        notice("동네 카페 연합 크로스 쿠폰을 받았어요. 이웃 매장에서 사용하세요.");
+        break;
+      }
+      case "golden-toggle":
+        await posRequest("goldenSet", { enabled: change === "true" });
+        await refresh();
+        notice("48시간 골든타임 케어를 " + (change === "true" ? "켰어요." : "껐어요."));
+        break;
+      case "golden-reward":
+        await posRequest("goldenSet", { reward: value });
+        await refresh();
+        notice("골든타임 두 번째 방문 혜택을 바꿨어요.");
+        break;
+      case "golden-issue": {
+        const result = await posRequest("goldenIssue", { member: id, reference: newReference() });
+        await refresh();
+        notice(result.duplicate ? "이미 보낸 골든타임 쿠폰이 있어요." : "골든타임 쿠폰을 고객 앱으로 보냈어요.");
+        break;
+      }
+      case "cross-toggle":
+        await posRequest("crossSet", { enabled: change === "true" });
+        await refresh();
+        notice("동네 카페 연합 크로스 쿠폰 참여를 " + (change === "true" ? "켰어요." : "껐어요."));
+        break;
+      case "lapsed-coupon": {
+        const result = await posRequest("lapsedCoupon", { member: id, reference: newReference() });
+        await refresh();
+        notice(result.duplicate ? "이미 사용할 수 있는 재방문 쿠폰이 있어요." : "재방문 쿠폰을 보냈어요. 문자 비용은 0원이에요.");
+        break;
+      }
       case "native-scan": notice(native.startScan()); break;
       case "confirm-redeem":
         selectCouponForRedemption(id);
@@ -901,6 +1073,7 @@ document.addEventListener("click", event => {
         break;
       case "order-step":
         if (value === "pickedUp" && state.overview.orders.find(order => order.id === id)?.couponId) { openDialog("complete-pickup", id); break; }
+        if (value === "cancelled") { openDialog("reject-order", id); break; }
         await posRequest("orderStatus", { id, status: value });
         notice(orderLabels[value] + " 상태로 변경했어요.");
         await afterCounterAction();
@@ -968,6 +1141,14 @@ dialog.addEventListener("cancel", event => {
 });
 
 window.tagGoRead = value => {
+  if (state.registering) {
+    state.registering = false;
+    run(async () => {
+      updateProfile(await memberRequest("registerTag", { tag: value }));
+      notice("키링을 내 계정에 등록했어요.");
+    });
+    return;
+  }
   if (state.page === "pos" && state.staff && !state.dialog) run(() => scan(value));
 };
 let buffer = "";
@@ -1001,7 +1182,7 @@ render();
 if (state.server) run(refresh);
 setInterval(updateTimer, 1000);
 setInterval(async () => {
-  if (document.hidden || !state.server || busy || polling || (state.dialog && state.dialog.kind !== "pass") ||
+  if ((document.hidden && !(state.page === "pos" && state.staff)) || !state.server || busy || polling || (state.dialog && state.dialog.kind !== "pass") ||
       document.activeElement?.matches("input, select, textarea")) return;
   const before = changes;
   const counter = state.page === "pos" && state.staff;

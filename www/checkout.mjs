@@ -23,7 +23,9 @@ export function quotePickupOrder(state, member, shop, data, now = Date.now()) {
   });
   if (lines.reduce((sum, line) => sum + line.qty, 0) > 20) throw new Error("주문 한 건에 최대 20개까지 담을 수 있어요.");
   const subtotal = lines.reduce((sum, line) => sum + line.price * line.qty, 0);
-  const candidates = member.coupons.filter(coupon => coupon.shop === shop.id && !coupon.used && !coupon.voided && coupon.expires > now).map(coupon => {
+  // 픽업 주문에는 무료 음료 교환권과 캠페인 쿠폰만 쓴다. 타임딜·재방문 안내 쿠폰은 매장 카운터 QR로 쓴다.
+  const candidates = member.coupons.filter(coupon => coupon.shop === shop.id && !coupon.used && !coupon.voided && coupon.expires > now &&
+    (!coupon.kind || coupon.kind === "reward" || coupon.kind === "campaign")).map(coupon => {
     const campaign = coupon.kind === "campaign";
     const item = campaign ? coupon.item : 0;
     const discountAmount = campaign ? coupon.discountAmount : shop.menu[0][1];

@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { networkInterfaces } from "node:os";
 import { randomInt, randomBytes, timingSafeEqual } from "node:crypto";
 import { shops, setShopCatalog, newState, createMember, recoverMember, memberAction, posAction } from "./www/core.mjs";
+import { autoDealFeed } from "./www/merchant-tools.mjs";
 import { campaignFeed } from "./www/campaigns.mjs";
 import { openStore } from "./storage.mjs";
 import { createMerchantServer, rotateMerchantPin, verifyMerchantPin, isLocalOwner, merchantConnectionInfo } from "./merchant-server.mjs";
@@ -39,6 +40,7 @@ const files = new Map([
   ["/customer.mjs", ["customer.mjs", "text/javascript; charset=utf-8"]],
   ["/checkout.mjs", ["checkout.mjs", "text/javascript; charset=utf-8"]],
   ["/retention.mjs", ["retention.mjs", "text/javascript; charset=utf-8"]],
+  ["/merchant-tools.mjs", ["merchant-tools.mjs", "text/javascript; charset=utf-8"]],
   ["/views.mjs", ["views.mjs", "text/javascript; charset=utf-8"]],
   ["/qrcode.js", ["qrcode.js", "text/javascript; charset=utf-8"]],
   ["/qrcode-LICENSE.txt", ["qrcode-LICENSE.txt", "text/plain; charset=utf-8"]],
@@ -126,7 +128,8 @@ function execute(path, request, data) {
   if (merchantMode) setShopCatalog([state.merchantServer.shop]);
   const secret = (request.headers.authorization ?? "").match(/^Bearer ([a-f0-9]{48})$/)?.[1];
   switch (path) {
-    case "/api/catalog": return { soldOut: state.soldOut, campaigns: campaignFeed(state, null, shops), shops, features: ["pickup-coupons-v1", "saved-menus-v1", "retention-v1"] };
+    case "/api/catalog": return { soldOut: state.soldOut, campaigns: campaignFeed(state, null, shops), autoDeals: autoDealFeed(state, shops),
+      shops, features: ["pickup-coupons-v1", "saved-menus-v1", "retention-v1", "prepaid-passes-v1", "auto-deals-v1", "lapsed-radar-v1", "closing-report-v1", "golden-care-v1", "cross-club-v1"] };
     case "/api/join": return update(next => createMember(next, data.name));
     case "/api/recover": return update(next => recoverMember(next, data.key));
     case "/api/member":

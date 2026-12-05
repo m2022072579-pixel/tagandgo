@@ -41,7 +41,8 @@ test("legacy accounts and earned reward coupons continue to work", () => {
   assert.deepEqual(memberAction(state, account.token, "profile", {}).campaigns, []);
   posAction(state, "pando", "stamp", { tag: "NFC1001", qty: 8, reference: newReference() });
   const reward = state.members[account.token].coupons[0];
-  assert.equal(reward.kind, undefined);
+  assert.equal(reward.kind, "reward");
+  assert.equal(reward.title, "아메리카노 1잔");
   assert.deepEqual(posAction(state, "pando", "redeem", { tag: "NFC1001", coupon: reward.id, reference: newReference() }), { used: true });
 });
 

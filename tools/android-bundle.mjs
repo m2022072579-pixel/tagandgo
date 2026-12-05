@@ -10,8 +10,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROLES = { customer: "customer", merchant: "pos" };
-const MODULES = ["retention.mjs", "campaigns.mjs", "checkout.mjs", "core.mjs", "customer.mjs", "views.mjs", "app.mjs"];
-const LOCAL_IMPORT = /^import \{[^}\n]+\} from "\.\/(?:core|views|campaigns|customer|checkout|retention)\.mjs";\r?\n/gm;
+const MODULES = ["retention.mjs", "campaigns.mjs", "checkout.mjs", "merchant-tools.mjs", "core.mjs", "customer.mjs", "views.mjs", "app.mjs"];
+const LOCAL_IMPORT = /^import \{[^}\n]+\} from "\.\/(?:core|views|campaigns|customer|checkout|retention|merchant-tools)\.mjs";\r?\n/gm;
 const EXPORT = /^export (?=(?:const|function|let|class)\s)/gm;
 
 function parseArgs(argv) {
@@ -63,10 +63,11 @@ export function bundleAndroidPage({ role = "customer", source }) {
     .replace(/\s*<link rel="stylesheet" href="https:\/\/unpkg\.com\/[^"]*">/g, "")
     .replace(/\s*<script src="https:\/\/unpkg\.com\/[^"]*"><\/script>/g, "")
     .replace(/\s*<script>\s*if \("serviceWorker" in navigator\)[\s\S]*?<\/script>/, "")
-    .replace(styleLink[0], `${policy}\n<style>\n${css}\n</style>`)
-    .replace(qrLink[0], "<script>\n/*\n" + read("qrcode-LICENSE.txt") + "\n*/\n" + read("qrcode.js") + "\n</script>")
-    .replace(scriptLink[0], '<script type="module">\n' + scripts + "\n</script>")
-    .replace(/\.\/icon-192\.png/g, icon);
+    // Replacement functions keep "$&" / "$'" in the pasted file contents literal.
+    .replace(styleLink[0], () => `${policy}\n<style>\n${css}\n</style>`)
+    .replace(qrLink[0], () => "<script>\n/*\n" + read("qrcode-LICENSE.txt") + "\n*/\n" + read("qrcode.js") + "\n</script>")
+    .replace(scriptLink[0], () => '<script type="module">\n' + scripts + "\n</script>")
+    .replace(/\.\/icon-192\.png/g, () => icon);
 
   const roleTag = `<meta name="taggo-app-role" content="${ROLES[role]}">`;
   if (/<meta name="taggo-app-role" content="[^"]*">/.test(page)) {

@@ -15,8 +15,8 @@ const merchant = bundleAndroidPage({ role: "merchant" });
 test("the customer APK page opens the customer app with the Tag&Go identity", () => {
   assert.match(customer, /<meta name="taggo-app-role" content="customer">/);
   assert.doesNotMatch(customer, /content="pos"/);
-  assert.match(customer, /--brand: #355952/);
-  assert.match(customer, /--brand-light: #ebf3ef/);
+  assert.match(customer, /--brand: #0046c7/);
+  assert.match(customer, /--brand-light: #edf3ff/);
   assert.match(customer, /<span class="brand-name">Tag&amp;Go<\/span>/);
   assert.doesNotMatch(customer, /<span class="brand-name">MOA<\/span>/);
   assert.match(customer, /동네 카페 멤버십을 불러오는 중이에요/);
@@ -24,15 +24,15 @@ test("the customer APK page opens the customer app with the Tag&Go identity", ()
 
 test("the merchant APK page opens the POS screen with the same bundle", () => {
   assert.match(merchant, /<meta name="taggo-app-role" content="pos">/);
-  assert.match(merchant, /--brand: #355952/);
+  assert.match(merchant, /--brand: #0046c7/);
   assert.match(merchant, /<span class="brand-name">Tag&amp;Go<\/span>/);
   // The role marker is what makes www/app.mjs start on the POS page and drop the customer tabs.
   const app = read("www/app.mjs");
   assert.match(app, /const appRole = document\.querySelector\('meta\[name="taggo-app-role"\]'\)\?\.content \?\? "";/);
-  assert.match(app, /const desktopPos = appRole === "pos" \|\| location\.pathname === "\/pos"/);
+  assert.match(app, /const \{ desktopPos, posEntry \} = resolveAppEntry\(\{ role: appRole, pathname: location\.pathname, search: location\.search \}\);/);
   assert.match(app, /if \(desktopPos && page !== "pos"\) page = "pos";/);
-  // Only the customer tabs are hidden in the merchant app, so the Tag&Go header stays visible.
-  assert.match(app, /root\.querySelectorAll\('nav\.nav \[data-action="navigate"\]:not\(\[data-page="pos"\]\)'\)/);
+  // The POS role renders the POS-only shell, so no customer tab or customer page is reachable.
+  assert.match(read("www/views.mjs"), /if \(page === "pos"\) return posShell\(state\);/);
 });
 
 test("both packaged pages are self contained and keep the native bridge", () => {
@@ -47,6 +47,20 @@ test("both packaged pages are self contained and keep the native bridge", () => 
     assert.match(page, /native\.startScan\(\)/, role);
     assert.match(page, /data:image\/png;base64,/, role);
     assert.match(page, /data:font\/woff2;base64,/, role);
+  }
+});
+
+test("the packaged page is assembled exactly once, without replace-pattern duplication", () => {
+  for (const [role, page] of [["customer", customer], ["merchant", merchant]]) {
+    assert.equal((page.match(/<\/body>/g) ?? []).length, 1, role);
+    assert.equal((page.match(/<\/html>/g) ?? []).length, 1, role);
+    assert.equal((page.match(/<script/g) ?? []).length, 2, role);
+    assert.equal((page.match(/<\/script>/g) ?? []).length, 2, role);
+    assert.equal((page.match(/type="module"/g) ?? []).length, 1, role);
+    assert.doesNotMatch(page, /src="\.\/app\.mjs/, role);
+    // The classic QR library script is pasted whole (its "$'" text must not be read as a replace pattern).
+    assert.match(page, /QR Code Generator for JavaScript/, role);
+    assert.ok(page.trimEnd().endsWith("</html>"), role);
   }
 });
 
@@ -109,7 +123,7 @@ test("the shared web source keeps the December features with the Tag&Go identity
   const app = read("www/app.mjs");
   const views = read("www/views.mjs");
   const html = read("www/index.html");
-  assert.match(css, /--brand: #355952;/);
+  assert.match(css, /--brand: #0046c7;/);
   assert.match(app, /function renderCafeMap\(\)/);
   assert.match(app, /function playOrderChime\(\)/);
   assert.match(app, /function normalizeReaderInput\(raw\)/);
@@ -117,5 +131,18 @@ test("the shared web source keeps the December features with the Tag&Go identity
   assert.match(views, /data-form="server"/);
   assert.match(html, /id="cafe-map"|leaflet@1\/9\/4|leaflet@1\.9\.4/);
   assert.match(html, /<title>Tag&amp;Go · 동네 카페 멤버십<\/title>/);
-  assert.match(html, /name="taggo-app-role" content="customer"/);
+  // The web build keeps the role marker empty; the Android bundles replace it with customer or pos.
+  assert.match(html, /name="taggo-app-role" content=""/);
+  // 키링 셀프 등록·분실 잠금, 픽업 주문 실시간 알림·거절 사유, 스탬프 달성 무료 쿠폰
+  assert.match(views, /data-form="register-tag"/);
+  assert.match(views, /"nfc-register"/);
+  assert.match(views, /pos-order-alert/);
+  assert.match(views, /data-form="reject-order"/);
+  assert.match(views, /reward-earned/);
+  assert.match(views, /reward-pickup/);
+  assert.match(app, /earnedRewards/);
+  assert.match(app, /state\.registering/);
+  assert.match(css, /\.pos-order-alert/);
+  assert.match(views, /roiCard\(state\)/);
+  assert.match(css, /\.pos-roi/);
 });
